@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Scheduled EC2 start/stop Lambda and SNS notification skeleton. Review IAM scopes before deployment.
+Parameters:
+  InstanceIds:
+    Type: CommaDelimitedList
+    Description: Explicit EC2 instance IDs to manage
+  SnsEmail:
+    Type: String
+    Description: Email address to subscribe (must confirm)
+Resources:
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      Endpoint: !Ref SnsEmail
+      TopicArn: !Ref NotificationTopic
+  AutomationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: Ec2StartStopAndNotify
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [ec2:DescribeInstances, ec2:StartInstances, ec2:StopInstances]
+                Resource: '*'
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref NotificationTopic
+  AutomationFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt AutomationRole.Arn
+      Timeout: 30
+      Code: {S3Bucket: REPLACE_WITH_DEPLOYMENT_BUCKET, S3Key: lambda.zip}
+      Environment:
+        Variables:
+          INSTANCE_IDS: !Join [',', !Ref InstanceIds]
+          ACTION: stop
+          SNS_TOPIC_ARN: !Ref NotificationTopic
+  Schedule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: cron(0 20 * * ? *)
+      State: DISABLED
+      Targets:
+        - Arn: !GetAtt AutomationFunction.Arn
+          Id: LambdaTarget
+  AllowEventBridgeInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AutomationFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt Schedule.Arn
+Outputs:
+  TopicArn: {Value: !Ref NotificationTopic}
+  FunctionName: {Value: !Ref AutomationFunction}
